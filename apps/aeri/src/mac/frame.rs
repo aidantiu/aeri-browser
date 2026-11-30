@@ -31,7 +31,7 @@ use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, ProtocolObject, Se
 use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationDidBecomeActiveNotification,
-    NSApplicationDidResignActiveNotification, NSColor, NSWindow, NSWindowButton,
+    NSApplicationDidResignActiveNotification, NSColor, NSView, NSWindow, NSWindowButton,
     NSWindowCollectionBehavior, NSWindowDidBecomeKeyNotification,
     NSWindowDidBecomeMainNotification, NSWindowDidChangeOcclusionStateNotification,
     NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
@@ -786,38 +786,48 @@ pub(super) fn show_window_buttons(frame: &NSWindow, shown: bool) {
     for kind in [
         NSWindowButton::CloseButton,
         NSWindowButton::MiniaturizeButton,
-        NSWindowButton::ZoomButton,
     ] {
         if let Some(button) = frame.standardWindowButton(kind) {
             button.setHidden(!shown);
             button.setAlphaValue(1.0);
         }
     }
+    if let Some(zoom) = own_zoom_button(frame) {
+        zoom.setHidden(!shown);
+        zoom.setAlphaValue(1.0);
+    }
     align_zoom_button(frame);
 }
 
+/// The frame's own zoom button, in the title bar beside minimise. Asked
+/// for it, `standardWindowButton` answers with a light group's stand-in
+/// once one exists: those carry the zoom kind as their tag too
+/// ([`super::lights`]). GPUI asks the same way, so it moves the stand-in
+/// and leaves the real one where AppKit put it, about 10 pt under and
+/// beside minimise (Observed, macOS 27).
+fn own_zoom_button(frame: &NSWindow) -> Option<Retained<NSView>> {
+    let minimise = frame.standardWindowButton(NSWindowButton::MiniaturizeButton)?;
+    let zoom = frame.standardWindowButton(NSWindowButton::ZoomButton)?;
+    let kind = AnyObject::class(&zoom);
+    // SAFETY: an AppKit view query on the main thread; minimise is live.
+    let row = unsafe { minimise.superview() }?;
+    row.subviews()
+        .into_iter()
+        .find(|view| std::ptr::eq(AnyObject::class(view), kind))
+}
+
 /// Puts the frame's own zoom button one pitch after minimise, on its row.
-/// GPUI places all three by `setFrameOrigin` in their superview's
-/// coordinates, as if they shared one; on macOS 27 the zoom button sits in
-/// a view of its own, so it landed about 10 pt off, under and beside
-/// minimise (Observed). Its spot is worked out in minimise's coordinates
-/// and converted into the zoom button's own.
 pub(super) fn align_zoom_button(frame: &NSWindow) {
     let (Some(close), Some(minimise), Some(zoom)) = (
         frame.standardWindowButton(NSWindowButton::CloseButton),
         frame.standardWindowButton(NSWindowButton::MiniaturizeButton),
-        frame.standardWindowButton(NSWindowButton::ZoomButton),
+        own_zoom_button(frame),
     ) else {
-        return;
-    };
-    // SAFETY: AppKit view queries on the main thread; the buttons are live.
-    let (Some(row), Some(own)) = (unsafe { minimise.superview() }, unsafe { zoom.superview() })
-    else {
         return;
     };
     let min = minimise.frame().origin;
     let pitch = min.x - close.frame().origin.x;
-    let wanted = own.convertPoint_fromView(NSPoint::new(min.x + pitch, min.y), Some(&row));
+    let wanted = NSPoint::new(min.x + pitch, min.y);
     if zoom.frame().origin != wanted {
         zoom.setFrameOrigin(wanted);
     }
@@ -837,7 +847,7 @@ pub(super) fn stand_in_window_buttons(frame: &NSWindow) {
             button.setHidden(true);
         }
     }
-    if let Some(zoom) = frame.standardWindowButton(NSWindowButton::ZoomButton) {
+    if let Some(zoom) = own_zoom_button(frame) {
         zoom.setAlphaValue(0.0);
     }
 }
