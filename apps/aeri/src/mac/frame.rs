@@ -831,27 +831,27 @@ pub(super) fn style_card(window: &NSWindow) {
 /// `Metrics.cardRadius`, passed as `cards ? 10 : 0`, `Stage.swift`), on
 /// every corner.
 pub(super) fn round_page(window: &NSWindow, radius: f64) {
-    round_corners(window, radius, ALL_CORNERS);
+    round_corners(window, radius, true);
 }
 
 /// Rounds a tab window as the page card: its top corners stay square where
 /// the strip or the bookmarks bar meets its top edge
 /// ([`PageInsets::flush_top`]), as the frame's card edge does.
 pub(super) fn round_card(window: &NSWindow, insets: &PageInsets) {
-    let corners = if insets.flush_top {
-        BOTTOM_CORNERS
-    } else {
-        ALL_CORNERS
-    };
-    round_corners(window, insets.radius, corners);
+    round_corners(window, insets.radius, !insets.flush_top);
 }
 
-/// `kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner`: the bottom corners of
-/// an unflipped view's layer.
-const BOTTOM_CORNERS: usize = 0b0011;
+/// `kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner` and
+/// `kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner`: the corners at the
+/// layer's low and high y.
+const MIN_Y_CORNERS: usize = 0b0011;
+const MAX_Y_CORNERS: usize = 0b1100;
 const ALL_CORNERS: usize = 0b1111;
 
-fn round_corners(window: &NSWindow, radius: f64, corners: usize) {
+/// Rounds the window's content layer: every corner, or the bottom two only.
+/// Which corner bits are the bottom depends on the layer: a tab window's
+/// content view is CEF's, which is flipped, so its low y is the top there.
+fn round_corners(window: &NSWindow, radius: f64, top: bool) {
     let Some(view) = window.contentView() else {
         return;
     };
@@ -860,6 +860,16 @@ fn round_corners(window: &NSWindow, radius: f64, corners: usize) {
     unsafe {
         let layer: *mut AnyObject = msg_send![&*view, layer];
         if let Some(layer) = layer.as_ref() {
+            let corners = if top {
+                ALL_CORNERS
+            } else {
+                let flipped: Bool = msg_send![layer, contentsAreFlipped];
+                if flipped.as_bool() {
+                    MAX_Y_CORNERS
+                } else {
+                    MIN_Y_CORNERS
+                }
+            };
             let _: () = msg_send![layer, setCornerRadius: radius];
             let _: () = msg_send![layer, setMaskedCorners: corners];
         }
