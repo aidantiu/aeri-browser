@@ -26,7 +26,7 @@ use aeri_core::ids::TabId;
 use aeri_core::layout::{Layout, Side};
 use block2::RcBlock;
 use futures::channel::mpsc::UnboundedSender;
-use objc2::rc::Retained;
+use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, ProtocolObject, Sel};
 use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{
@@ -422,7 +422,7 @@ impl Frame {
             if tab.frame() != rect {
                 tab.setFrame_display(rect, visible);
             }
-            round_card(tab, &insets);
+            round_card(tab, &frame, &insets);
         }
         if let Some([side, strip]) = self.overlays.borrow().as_ref() {
             let rect = frame.frame();
@@ -837,13 +837,14 @@ pub(super) fn round_page(window: &NSWindow, radius: f64) {
 /// Rounds a tab window as the page card: its top corners stay square where
 /// the strip or the bookmarks bar meets its top edge
 /// ([`PageInsets::flush_top`]), as the frame's card edge does.
-pub(super) fn round_card(window: &NSWindow, insets: &PageInsets) {
+pub(super) fn round_card(window: &NSWindow, frame: &NSWindow, insets: &PageInsets) {
     let corners = if insets.flush_top {
         BOTTOM_CORNERS
     } else {
         ALL_CORNERS
     };
     round_corners(window, insets.radius, corners);
+    shape_window(window, frame, insets.flush_top);
 }
 
 /// `kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner`: the bottom corners of
@@ -856,30 +857,60 @@ fn round_corners(window: &NSWindow, radius: f64, corners: usize) {
         return;
     };
     // SAFETY: CALayer messages on the main thread; `layer` is live while
-    // the view is, and its superlayers while the window is.
+    // the view is.
     unsafe {
         let layer: *mut AnyObject = msg_send![&*view, layer];
-        let Some(layer) = layer.as_ref() else {
+        if let Some(layer) = layer.as_ref() {
+            let _: () = msg_send![layer, setCornerRadius: radius];
+            let _: () = msg_send![layer, setMaskedCorners: corners];
+        }
+    }
+}
+
+/// macOS 26 and later clip every window to its own corner radii (16 pt),
+/// above the content layer, and AppKit re-applies them whenever the window
+/// is placed, resized or moved to a screen, so no layer mask holds against
+/// them. A tab window takes the frame window's radius, with square top
+/// corners when `square_top`. The radii are AppKit's private
+/// `-[NSWindow _setCornerRadii:]` with an `NSViewCornerRadii`; earlier
+/// macOS have neither and keep their shape. Sets them only on a change.
+fn shape_window(window: &NSWindow, frame: &NSWindow, square_top: bool) {
+    let Some(radii_class) = AnyClass::get(c"NSViewCornerRadii") else {
+        return;
+    };
+    // SAFETY: AppKit messages on the main thread, each selector checked
+    // before it is sent; `current` is live for this call.
+    unsafe {
+        let settable: bool = msg_send![window, respondsToSelector: sel!(_setCornerRadii:)];
+        let readable: bool = msg_send![frame, respondsToSelector: sel!(_cornerRadius)];
+        if !settable || !readable {
             return;
-        };
-        let _: () = msg_send![layer, setCornerRadius: radius];
-        let _: () = msg_send![layer, setMaskedCorners: corners];
-        // macOS 26 and later also round the whole window: the root layer
-        // above the theme frame clips every corner to the system window
-        // radius, so the content layer alone cannot square the top. Keep
-        // that radius (the bottom still matches the frame window's) and
-        // mask the same corners on it.
-        let mut root: &AnyObject = layer;
-        loop {
-            let up: *mut AnyObject = msg_send![root, superlayer];
-            match up.as_ref() {
-                Some(up) => root = up,
-                None => break,
+        }
+        let radius: f64 = msg_send![frame, _cornerRadius];
+        let top = if square_top { 0. } else { radius };
+        let current: *mut AnyObject = msg_send![window, _cornerRadii];
+        if let Some(current) = current.as_ref() {
+            let top_left: f64 = msg_send![current, topLeft];
+            let top_right: f64 = msg_send![current, topRight];
+            let bottom_left: f64 = msg_send![current, bottomLeft];
+            let bottom_right: f64 = msg_send![current, bottomRight];
+            if top_left == top
+                && top_right == top
+                && bottom_left == radius
+                && bottom_right == radius
+            {
+                return;
             }
         }
-        if !std::ptr::eq(root, layer) {
-            let _: () = msg_send![root, setMaskedCorners: corners];
-        }
+        let radii: Allocated<AnyObject> = msg_send![radii_class, alloc];
+        let radii: Retained<AnyObject> = msg_send![
+            radii,
+            initWithTopLeft: top,
+            topRight: top,
+            bottomLeft: radius,
+            bottomRight: radius
+        ];
+        let _: () = msg_send![window, _setCornerRadii: &*radii];
     }
 }
 

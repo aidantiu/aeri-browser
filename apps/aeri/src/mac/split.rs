@@ -183,7 +183,7 @@ impl Frame {
             if window.frame() != rects[index] {
                 window.setFrame_display(rects[index], true);
             }
-            round_card(&window, insets);
+            round_card(&window, frame, insets);
             Some((window, rects[1].origin.x - GUTTER))
         });
         if let Some(divider) = self.split.divider.borrow().as_ref() {
