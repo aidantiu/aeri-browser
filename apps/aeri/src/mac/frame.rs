@@ -856,12 +856,29 @@ fn round_corners(window: &NSWindow, radius: f64, corners: usize) {
         return;
     };
     // SAFETY: CALayer messages on the main thread; `layer` is live while
-    // the view is.
+    // the view is, and its superlayers while the window is.
     unsafe {
         let layer: *mut AnyObject = msg_send![&*view, layer];
-        if let Some(layer) = layer.as_ref() {
-            let _: () = msg_send![layer, setCornerRadius: radius];
-            let _: () = msg_send![layer, setMaskedCorners: corners];
+        let Some(layer) = layer.as_ref() else {
+            return;
+        };
+        let _: () = msg_send![layer, setCornerRadius: radius];
+        let _: () = msg_send![layer, setMaskedCorners: corners];
+        // macOS 26 and later also round the whole window: the root layer
+        // above the theme frame clips every corner to the system window
+        // radius, so the content layer alone cannot square the top. Keep
+        // that radius (the bottom still matches the frame window's) and
+        // mask the same corners on it.
+        let mut root: &AnyObject = layer;
+        loop {
+            let up: *mut AnyObject = msg_send![root, superlayer];
+            match up.as_ref() {
+                Some(up) => root = up,
+                None => break,
+            }
+        }
+        if !std::ptr::eq(root, layer) {
+            let _: () = msg_send![root, setMaskedCorners: corners];
         }
     }
 }
